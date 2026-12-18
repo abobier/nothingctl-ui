@@ -402,7 +402,7 @@ pub const EN: Strings = Strings {
     footer_disconnected: "Disconnected",
 
     cli_help: "\
-nothingctl-ui — Native GPUI desktop interface for nothingctl
+nothingctl UI — Native GPUI desktop interface for nothingctl
 
 USAGE:
     nothingctl-ui [OPTIONS]
@@ -485,7 +485,7 @@ pub const FR: Strings = Strings {
     footer_disconnected: "Déconnecté",
 
     cli_help: "\
-nothingctl-ui — Interface graphique native GPUI pour nothingctl
+nothingctl UI — Interface graphique native GPUI pour nothingctl
 
 UTILISATION :
     nothingctl-ui [OPTIONS]

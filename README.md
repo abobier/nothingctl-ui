@@ -1,4 +1,4 @@
-# nothingctl-ui
+# nothingctl UI
 
 A native desktop interface for [`FormalSnake/nothingctl`](https://github.com/FormalSnake/nothingctl), built in **Rust** with **GPUI** (`0.3.0`). Designed with a dark, minimalist aesthetic inspired by Nothing OS to manage Nothing and CMF audio devices on Linux (Wayland / X11).
 
@@ -53,6 +53,16 @@ cargo run -- --device "Nothing Ear (2)" --lang fr --bin /path/to/nothingctl
 cargo run -- --help
 ```
 
+## Desktop Integration
+
+An application icon (`assets/icon.png`) and a `.desktop` entry (`assets/nothingctl-ui.desktop`) are included. To install them for your Linux desktop launcher after building (`cargo build --release`):
+
+```bash
+install -Dm755 target/release/nothingctl-ui ~/.local/bin/nothingctl-ui
+install -Dm644 assets/icon.png ~/.local/share/icons/hicolor/256x256/apps/nothingctl-ui.png
+install -Dm644 assets/nothingctl-ui.desktop ~/.local/share/applications/nothingctl-ui.desktop
+```
+
 ## Architecture
 
 - `src/main.rs` — CLI argument parsing (`--demo`, `--device`, `--bin`, `--lang`, `--help`) and GPUI window initialization.
@@ -60,7 +70,8 @@ cargo run -- --help
 - `src/model.rs` — Domain structs, `SetCommand` serialization, resilient JSON/`list` parsers, and Demo device presets.
 - `src/backend.rs` — Background worker thread managing `nothingctl list`, `nothingctl watch`, `nothingctl set`, `status --json`, and Demo mode simulation.
 - `src/theme.rs` — Nothing-inspired dark palette and reusable GPUI styling helpers.
-- `src/ui.rs` — `NothingApp` root view and reactive GPUI component rendering.
+- `src/ui.rs` — `NothingApp` root view, custom titlebar with window controls, and reactive GPUI component rendering.
+- `assets/` — Vector source (`icon.svg`), rendered application icon (`icon.png`), and Linux desktop entry (`nothingctl-ui.desktop`).
 
 ## License
 

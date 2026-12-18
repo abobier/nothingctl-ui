@@ -1,8 +1,9 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{
-    AsyncApp, Context, Div, ElementId, FontWeight, SharedString, WeakEntity, Window, div,
-    prelude::*, px, relative,
+    AsyncApp, Context, Div, ElementId, FontWeight, Image, ImageFormat, ImageSource, MouseButton,
+    SharedString, WeakEntity, Window, WindowControlArea, div, img, prelude::*, px, relative,
 };
 
 use crate::backend::{BackendEvent, BackendHandle, BackendRequest, FeedbackMessage};
@@ -18,6 +19,7 @@ use crate::theme::{
 
 pub struct NothingApp {
     backend: BackendHandle,
+    app_icon: Arc<Image>,
     lang: Language,
     mode: ConnectionMode,
     status: ConnectionStatus,
@@ -35,6 +37,10 @@ impl NothingApp {
         initial_lang: Language,
         cx: &mut Context<Self>,
     ) -> Self {
+        let app_icon = Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            crate::APP_ICON_PNG.to_vec(),
+        ));
         let (backend, event_rx) =
             BackendHandle::spawn(initial_mode, initial_device.clone(), bin_override);
 
@@ -55,6 +61,7 @@ impl NothingApp {
 
         Self {
             backend,
+            app_icon,
             lang: initial_lang,
             mode: initial_mode,
             status: match initial_mode {
@@ -137,14 +144,121 @@ impl NothingApp {
         cx.notify();
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> Div {
-        let s = self.lang.strings();
+    fn render_titlebar(&self, _cx: &mut Context<Self>) -> Div {
         let dot_color = match &self.status {
             ConnectionStatus::Connected => CHARGING_GREEN,
             ConnectionStatus::DemoMode => NOTHING_RED,
             ConnectionStatus::Connecting => TEXT_MUTED,
             ConnectionStatus::Disconnected(_) | ConnectionStatus::BinaryNotFound => NOTHING_RED,
         };
+
+        div()
+            .h(px(44.0))
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_4()
+            .bg(color(theme::BG_CARD))
+            .border_b_1()
+            .border_color(color(BORDER_CARD))
+            .child(
+                div()
+                    .id("titlebar-drag")
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
+                    })
+                    .child(
+                        img(ImageSource::Image(self.app_icon.clone()))
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded(px(5.0)),
+                    )
+                    .child(
+                        div()
+                            .w(px(7.0))
+                            .h(px(7.0))
+                            .rounded(px(999.0))
+                            .bg(color(dot_color)),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(color(TEXT_PRIMARY))
+                            .child("nothingctl UI"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .id("win-minimize")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded(px(999.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(color(BG_SURFACE))
+                            .border_1()
+                            .border_color(color(BORDER_CARD))
+                            .hover(|s| s.bg(color(BG_SURFACE_HOVER)))
+                            .window_control_area(WindowControlArea::Min)
+                            .on_click(|_, window, _| {
+                                window.minimize_window();
+                            })
+                            .child(
+                                div()
+                                    .w(px(10.0))
+                                    .h(px(1.5))
+                                    .rounded(px(1.0))
+                                    .bg(color(TEXT_PRIMARY)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("win-close")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded(px(999.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(color(BG_SURFACE))
+                            .border_1()
+                            .border_color(color(BORDER_CARD))
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color(TEXT_PRIMARY))
+                            .hover(|s| {
+                                s.bg(color(NOTHING_RED))
+                                    .border_color(color(NOTHING_RED))
+                            })
+                            .window_control_area(WindowControlArea::Close)
+                            .on_click(|_, window, cx| {
+                                window.remove_window();
+                                cx.quit();
+                            })
+                            .child("×"),
+                    ),
+            )
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let s = self.lang.strings();
 
         let subtitle = if let Some(st) = &self.state {
             let mut parts = vec![st.device.clone()];
@@ -190,32 +304,13 @@ impl NothingApp {
             .items_center()
             .justify_between()
             .gap_3()
-            .pb_2()
+            .pb_1()
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().w(px(8.0)).h(px(8.0)).rounded(px(999.0)).bg(color(dot_color)))
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(color(TEXT_PRIMARY))
-                                    .child("NOTHINGCTL"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(color(TEXT_MUTED))
-                            .child(subtitle),
-                    ),
+                    .flex_1()
+                    .text_xs()
+                    .text_color(color(TEXT_MUTED))
+                    .child(subtitle),
             )
             .child(
                 div()
@@ -1078,7 +1173,7 @@ impl Render for NothingApp {
             .gap_3()
             .p_5()
             .w_full()
-            .child(self.render_header(cx));
+            .child(self.render_toolbar(cx));
 
         if let Some(strip) = self.render_device_strip(cx) {
             content = content.child(strip);
@@ -1116,9 +1211,18 @@ impl Render for NothingApp {
         div()
             .id("nothingctl-root")
             .size_full()
+            .flex()
+            .flex_col()
             .bg(color(BG_PRIMARY))
             .text_color(color(TEXT_PRIMARY))
-            .overflow_y_scroll()
-            .child(content)
+            .child(self.render_titlebar(cx))
+            .child(
+                div()
+                    .id("nothingctl-scroll")
+                    .flex_1()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(content),
+            )
     }
 }

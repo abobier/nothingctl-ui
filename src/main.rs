@@ -6,12 +6,24 @@ mod ui;
 
 use std::path::PathBuf;
 use std::process;
+use std::sync::Arc;
 
-use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{
+    App, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px,
+    size,
+};
 
 use crate::i18n::Language;
 use crate::model::ConnectionMode;
 use crate::ui::NothingApp;
+
+pub const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
+fn load_window_icon() -> Option<Arc<image::RgbaImage>> {
+    image::load_from_memory(APP_ICON_PNG)
+        .ok()
+        .map(|img| Arc::new(img.to_rgba8()))
+}
 
 struct CliArgs {
     help: bool,
@@ -100,10 +112,15 @@ fn main() {
         let window_task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(460.0), px(520.0))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("nothingctl".into()),
+                    title: Some("nothingctl UI".into()),
+                    appears_transparent: true,
                     ..Default::default()
                 }),
+                window_decorations: Some(WindowDecorations::Client),
+                app_id: Some("nothingctl-ui".into()),
+                icon: load_window_icon(),
                 ..Default::default()
             },
             move |_, cx| {
@@ -116,7 +133,7 @@ fn main() {
         );
         cx.spawn(async move |_| {
             if let Err(err) = window_task.await {
-                eprintln!("failed to open nothingctl window: {err}");
+                eprintln!("failed to open nothingctl UI window: {err}");
             }
         })
         .detach();

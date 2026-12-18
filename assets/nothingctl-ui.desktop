@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=nothingctl UI
+Comment=Native GPUI desktop interface for nothingctl (Nothing & CMF audio devices)
+Exec=nothingctl-ui
+Icon=nothingctl-ui
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Utility;
+StartupWMClass=nothingctl-ui

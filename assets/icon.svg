@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#18181C"/>
+      <stop offset="100%" stop-color="#0A0A0A"/>
+    </linearGradient>
+    <radialGradient id="redGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#D71921" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#D71921" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Rounded obsidian square base -->
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#bg)" stroke="#2B2B32" stroke-width="2"/>
+
+  <!-- Subtle Nothing dot-matrix circular ring -->
+  <g fill="#F5F5F7" fill-opacity="0.11">
+    <circle cx="128" cy="36" r="2.2"/>
+    <circle cx="159" cy="41.5" r="2.2"/>
+    <circle cx="187" cy="57.5" r="2.2"/>
+    <circle cx="207.5" cy="82" r="2.2"/>
+    <circle cx="218.5" cy="112" r="2.2"/>
+    <circle cx="218.5" cy="144" r="2.2"/>
+    <circle cx="207.5" cy="174" r="2.2"/>
+    <circle cx="187" cy="198.5" r="2.2"/>
+    <circle cx="159" cy="214.5" r="2.2"/>
+    <circle cx="128" cy="220" r="2.2"/>
+    <circle cx="97" cy="214.5" r="2.2"/>
+    <circle cx="69" cy="198.5" r="2.2"/>
+    <circle cx="48.5" cy="174" r="2.2"/>
+    <circle cx="37.5" cy="144" r="2.2"/>
+    <circle cx="37.5" cy="112" r="2.2"/>
+    <circle cx="48.5" cy="82" r="2.2"/>
+    <circle cx="69" cy="57.5" r="2.2"/>
+    <circle cx="97" cy="41.5" r="2.2"/>
+  </g>
+
+  <!-- Minimalist acoustic wave arcs -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M 76 92 A 58 58 0 0 0 76 164" stroke="#5C5C63" stroke-width="5"/>
+    <path d="M 60 78 A 78 78 0 0 0 60 178" stroke="#36363D" stroke-width="4.5"/>
+    <path d="M 180 92 A 58 58 0 0 1 180 164" stroke="#5C5C63" stroke-width="5"/>
+    <path d="M 196 78 A 78 78 0 0 1 196 178" stroke="#36363D" stroke-width="4.5"/>
+  </g>
+
+  <!-- Geometric Nothing Earbud silhouette (centered) -->
+  <!-- Earbud head -->
+  <circle cx="128" cy="96" r="34" fill="#F5F5F7"/>
+  <!-- Inner acoustic driver ring -->
+  <circle cx="128" cy="96" r="21" fill="#121215"/>
+  <circle cx="128" cy="96" r="10.5" fill="#F5F5F7"/>
+  <circle cx="128" cy="96" r="4.5" fill="#121215"/>
+
+  <!-- Transparent-inspired stem -->
+  <rect x="115" y="114" width="26" height="80" rx="13" fill="#F5F5F7"/>
+  <rect x="120.5" y="120" width="15" height="68" rx="7.5" fill="#121215"/>
+
+  <!-- Signature Nothing Red dot accent on stem -->
+  <circle cx="128" cy="144" r="14" fill="url(#redGlow)"/>
+  <circle cx="128" cy="144" r="6" fill="#D71921"/>
+</svg>
