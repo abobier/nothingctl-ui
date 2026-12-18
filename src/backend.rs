@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -11,6 +12,10 @@ use crate::model::{
     ConnectionMode, ConnectionStatus, DeviceState, DeviceSummary, SetCommand, WatchMessage,
     parse_list_output, parse_status_json, parse_watch_line,
 };
+
+const MAX_CONNECT_ATTEMPTS: u8 = 3;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(7);
+const RFCOMM_COOLDOWN: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedbackMessage {
@@ -24,6 +29,8 @@ pub enum FeedbackMessage {
     BinaryUnavailable,
     InvokeFailed(String),
     SwitchedDevice(String),
+    RetryingConnection { attempt: u8, max: u8 },
+    CommandQueued(String),
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +53,7 @@ pub enum BackendRequest {
 enum WorkerMsg {
     Request(BackendRequest),
     WatchStdout { generation: u64, line: String },
+    WatchHandshakeTimeout { generation: u64 },
     WatchExited { generation: u64, detail: String },
 }
 
@@ -131,6 +139,7 @@ struct ActiveWatch {
     generation: u64,
     child: Child,
     stdin: Option<ChildStdin>,
+    ready: bool,
 }
 
 fn stop_watch(active: &mut Option<ActiveWatch>) {
@@ -148,6 +157,8 @@ struct WorkerState {
     resolved_bin: Option<PathBuf>,
     active_watch: Option<ActiveWatch>,
     generation: u64,
+    connect_attempt: u8,
+    pending_commands: Vec<SetCommand>,
     demo_devices: Vec<DeviceState>,
     demo_index: usize,
     internal_tx: mpsc::Sender<WorkerMsg>,
@@ -161,6 +172,8 @@ impl WorkerState {
 
     fn enter_demo_mode(&mut self) {
         stop_watch(&mut self.active_watch);
+        self.pending_commands.clear();
+        self.connect_attempt = 0;
         self.mode = ConnectionMode::Demo;
 
         if let Some(target) = &self.selected_device
@@ -184,13 +197,16 @@ impl WorkerState {
     }
 
     fn enter_live_mode(&mut self) {
+        let had_watch = self.active_watch.is_some();
         stop_watch(&mut self.active_watch);
+        self.connect_attempt = 0;
         self.mode = ConnectionMode::Live;
 
         let bin = resolve_nothingctl_bin(self.bin_override.as_deref());
         self.resolved_bin = bin.clone();
 
         let Some(bin_path) = bin else {
+            self.pending_commands.clear();
             self.emit(BackendEvent::DevicesListed(Vec::new()));
             self.emit(BackendEvent::StatusChanged(ConnectionStatus::BinaryNotFound));
             self.emit(BackendEvent::CommandFeedback {
@@ -202,9 +218,22 @@ impl WorkerState {
 
         self.emit(BackendEvent::StatusChanged(ConnectionStatus::Connecting));
 
-        let devices = match run_list(&bin_path) {
+        if had_watch {
+            thread::sleep(RFCOMM_COOLDOWN);
+        }
+
+        if !self.verify_list_ready(&bin_path) {
+            return;
+        }
+
+        self.start_watch_attempt(&bin_path);
+    }
+
+    fn verify_list_ready(&mut self, bin_path: &Path) -> bool {
+        let devices = match run_list(bin_path) {
             Ok(list) => list,
             Err(err) => {
+                self.pending_commands.clear();
                 self.emit(BackendEvent::DevicesListed(Vec::new()));
                 self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
                     if err.is_empty() {
@@ -213,16 +242,17 @@ impl WorkerState {
                         err
                     },
                 )));
-                return;
+                return false;
             }
         };
         self.emit(BackendEvent::DevicesListed(devices.clone()));
 
         if devices.is_empty() {
+            self.pending_commands.clear();
             self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
                 "No paired Nothing/CMF device found via nothingctl list".to_string(),
             )));
-            return;
+            return false;
         }
 
         let target = if let Some(sel) = &self.selected_device {
@@ -240,43 +270,29 @@ impl WorkerState {
 
         let Some(target) = target else {
             let requested = self.selected_device.as_deref().unwrap_or("device");
+            self.pending_commands.clear();
             self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
                 format!("Device not found in nothingctl list: {requested}"),
             )));
-            return;
+            return false;
         };
 
         self.selected_device = Some(target.id.clone());
 
         if !target.connected {
+            self.pending_commands.clear();
             self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
                 format!("{} is not connected", target.name),
             )));
-            return;
+            return false;
         }
 
-        match run_status_json(&bin_path, self.selected_device.as_deref()) {
-            Ok(state) => {
-                self.emit(BackendEvent::StateUpdated(state));
-                self.emit(BackendEvent::StatusChanged(ConnectionStatus::Connected));
-            }
-            Err(err) => {
-                self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
-                    if err.is_empty() {
-                        "Failed to read device status".to_string()
-                    } else {
-                        err
-                    },
-                )));
-                return;
-            }
-        }
-
-        self.start_watch(&bin_path);
+        true
     }
 
-    fn start_watch(&mut self, bin_path: &Path) {
+    fn start_watch_attempt(&mut self, bin_path: &Path) {
         stop_watch(&mut self.active_watch);
+        self.connect_attempt = self.connect_attempt.saturating_add(1);
         self.generation += 1;
         let generation = self.generation;
 
@@ -292,6 +308,7 @@ impl WorkerState {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
+                self.pending_commands.clear();
                 self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
                     format!("Failed to start nothingctl watch: {err}"),
                 )));
@@ -341,11 +358,28 @@ impl WorkerState {
             })
             .ok();
 
+        let tx_timeout = self.internal_tx.clone();
+        thread::Builder::new()
+            .name(format!("nothingctl-watch-timeout-{generation}"))
+            .spawn(move || {
+                thread::sleep(HANDSHAKE_TIMEOUT);
+                let _ = tx_timeout.send(WorkerMsg::WatchHandshakeTimeout { generation });
+            })
+            .ok();
+
         self.active_watch = Some(ActiveWatch {
             generation,
             child,
             stdin,
+            ready: false,
         });
+    }
+
+    fn flush_pending_commands(&mut self) {
+        let queued = std::mem::take(&mut self.pending_commands);
+        for cmd in queued {
+            self.handle_send_command(cmd);
+        }
     }
 
     fn handle_watch_stdout(&mut self, generation: u64, line: &str) {
@@ -359,8 +393,13 @@ impl WorkerState {
 
         match parse_watch_line(line) {
             WatchMessage::State(state) => {
+                if let Some(watch) = &mut self.active_watch {
+                    watch.ready = true;
+                }
+                self.connect_attempt = 0;
                 self.emit(BackendEvent::StatusChanged(ConnectionStatus::Connected));
                 self.emit(BackendEvent::StateUpdated(state));
+                self.flush_pending_commands();
             }
             WatchMessage::Ack { cmd } => {
                 self.emit(BackendEvent::CommandFeedback {
@@ -375,12 +414,26 @@ impl WorkerState {
                 });
             }
             WatchMessage::Disconnected => {
+                stop_watch(&mut self.active_watch);
+                self.pending_commands.clear();
                 self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
                     "Bluetooth device disconnected".to_string(),
                 )));
             }
             WatchMessage::Unknown(_) => {}
         }
+    }
+
+    fn handle_watch_handshake_timeout(&mut self, generation: u64) {
+        if self
+            .active_watch
+            .as_ref()
+            .is_none_or(|w| w.generation != generation || w.ready)
+        {
+            return;
+        }
+
+        self.retry_or_fallback("Fast Pair handshake timed out".to_string());
     }
 
     fn handle_watch_exited(&mut self, generation: u64, detail: String) {
@@ -392,31 +445,70 @@ impl WorkerState {
             return;
         }
 
-        if let Some(mut w) = self.active_watch.take() {
-            let _ = w.child.wait();
+        let Some(mut w) = self.active_watch.take() else {
+            return;
+        };
+        let was_ready = w.ready;
+        let _ = w.child.wait();
+
+        if !was_ready {
+            self.retry_or_fallback(detail);
+            return;
         }
 
-        if let Some(bin_path) = &self.resolved_bin
-            && let Ok(devices) = run_list(bin_path)
+        if let Some(bin_path) = self.resolved_bin.clone()
+            && self.verify_list_ready(&bin_path)
         {
-            self.emit(BackendEvent::DevicesListed(devices.clone()));
-            let is_still_connected = self.selected_device.as_ref().is_some_and(|sel| {
-                devices
-                    .iter()
-                    .any(|d| d.connected && (d.id == *sel || d.name == *sel))
-            });
-            if is_still_connected
-                && let Ok(state) = run_status_json(bin_path, self.selected_device.as_deref())
-            {
-                self.emit(BackendEvent::StateUpdated(state));
-                self.emit(BackendEvent::StatusChanged(ConnectionStatus::Connected));
-                return;
-            }
+            self.connect_attempt = 0;
+            thread::sleep(RFCOMM_COOLDOWN);
+            self.start_watch_attempt(&bin_path);
+            return;
         }
 
+        self.pending_commands.clear();
         self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
             detail,
         )));
+    }
+
+    fn retry_or_fallback(&mut self, detail: String) {
+        stop_watch(&mut self.active_watch);
+
+        let Some(bin_path) = self.resolved_bin.clone() else {
+            self.pending_commands.clear();
+            self.emit(BackendEvent::StatusChanged(ConnectionStatus::BinaryNotFound));
+            return;
+        };
+
+        if self.connect_attempt < MAX_CONNECT_ATTEMPTS {
+            self.emit(BackendEvent::CommandFeedback {
+                ok: true,
+                message: FeedbackMessage::RetryingConnection {
+                    attempt: self.connect_attempt + 1,
+                    max: MAX_CONNECT_ATTEMPTS,
+                },
+            });
+            thread::sleep(RFCOMM_COOLDOWN);
+            if self.verify_list_ready(&bin_path) {
+                self.start_watch_attempt(&bin_path);
+            }
+            return;
+        }
+
+        thread::sleep(RFCOMM_COOLDOWN);
+        match run_status_json(&bin_path, self.selected_device.as_deref()) {
+            Ok(state) => {
+                self.emit(BackendEvent::StateUpdated(state));
+                self.emit(BackendEvent::StatusChanged(ConnectionStatus::Connected));
+                self.flush_pending_commands();
+            }
+            Err(err) => {
+                self.pending_commands.clear();
+                self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
+                    if err.is_empty() { detail } else { err },
+                )));
+            }
+        }
     }
 
     fn handle_send_command(&mut self, cmd: SetCommand) {
@@ -433,15 +525,32 @@ impl WorkerState {
             }
             ConnectionMode::Live => {
                 let watch_line = cmd.to_watch_line();
-                if let Some(watch) = &mut self.active_watch
-                    && let Some(stdin) = &mut watch.stdin
-                    && writeln!(stdin, "{watch_line}").is_ok()
-                    && stdin.flush().is_ok()
-                {
+
+                if let Some(watch) = &mut self.active_watch {
+                    if !watch.ready {
+                        self.pending_commands.push(cmd);
+                        self.emit(BackendEvent::CommandFeedback {
+                            ok: true,
+                            message: FeedbackMessage::CommandQueued(watch_line),
+                        });
+                        return;
+                    }
+
+                    if let Some(stdin) = &mut watch.stdin
+                        && writeln!(stdin, "{watch_line}").is_ok()
+                        && stdin.flush().is_ok()
+                    {
+                        return;
+                    }
+
+                    // Watch stdin broke; queue command and re-establish watch cleanly.
+                    stop_watch(&mut self.active_watch);
+                    self.pending_commands.push(cmd);
+                    self.enter_live_mode();
                     return;
                 }
 
-                // Fallback to `nothingctl set ...` when watch stdin is unavailable.
+                // Fallback to `nothingctl set ...` when watch is not running.
                 let Some(bin_path) = self.resolved_bin.clone() else {
                     self.emit(BackendEvent::CommandFeedback {
                         ok: false,
@@ -450,44 +559,54 @@ impl WorkerState {
                     return;
                 };
 
-                let mut proc_cmd = Command::new(&bin_path);
-                proc_cmd.arg("set");
-                if let Some(dev) = &self.selected_device {
-                    proc_cmd.args(["--device", dev]);
-                }
-                proc_cmd.args(cmd.to_set_args());
+                let mut last_err = String::new();
+                for attempt in 1..=MAX_CONNECT_ATTEMPTS {
+                    let mut proc_cmd = Command::new(&bin_path);
+                    proc_cmd.arg("set");
+                    if let Some(dev) = &self.selected_device {
+                        proc_cmd.args(["--device", dev]);
+                    }
+                    proc_cmd.args(cmd.to_set_args());
 
-                match proc_cmd.output() {
-                    Ok(out) if out.status.success() => {
-                        self.emit(BackendEvent::CommandFeedback {
-                            ok: true,
-                            message: FeedbackMessage::SetCommandOk(watch_line),
-                        });
-                        if let Ok(state) =
-                            run_status_json(&bin_path, self.selected_device.as_deref())
-                        {
-                            self.emit(BackendEvent::StatusChanged(ConnectionStatus::Connected));
-                            self.emit(BackendEvent::StateUpdated(state));
+                    match proc_cmd.output() {
+                        Ok(out) if out.status.success() => {
+                            self.emit(BackendEvent::CommandFeedback {
+                                ok: true,
+                                message: FeedbackMessage::SetCommandOk(watch_line),
+                            });
+                            thread::sleep(RFCOMM_COOLDOWN);
+                            if let Ok(state) =
+                                run_status_json(&bin_path, self.selected_device.as_deref())
+                            {
+                                self.emit(BackendEvent::StatusChanged(ConnectionStatus::Connected));
+                                self.emit(BackendEvent::StateUpdated(state));
+                            }
+                            return;
+                        }
+                        Ok(out) => {
+                            last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                            if attempt < MAX_CONNECT_ATTEMPTS {
+                                thread::sleep(RFCOMM_COOLDOWN);
+                            }
+                        }
+                        Err(err) => {
+                            self.emit(BackendEvent::CommandFeedback {
+                                ok: false,
+                                message: FeedbackMessage::InvokeFailed(err.to_string()),
+                            });
+                            return;
                         }
                     }
-                    Ok(out) => {
-                        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                        self.emit(BackendEvent::CommandFeedback {
-                            ok: false,
-                            message: FeedbackMessage::SetCommandFailed(if err.is_empty() {
-                                watch_line
-                            } else {
-                                err
-                            }),
-                        });
-                    }
-                    Err(err) => {
-                        self.emit(BackendEvent::CommandFeedback {
-                            ok: false,
-                            message: FeedbackMessage::InvokeFailed(err.to_string()),
-                        });
-                    }
                 }
+
+                self.emit(BackendEvent::CommandFeedback {
+                    ok: false,
+                    message: FeedbackMessage::SetCommandFailed(if last_err.is_empty() {
+                        watch_line
+                    } else {
+                        last_err
+                    }),
+                });
             }
         }
     }
@@ -536,6 +655,8 @@ fn run_worker(
         resolved_bin: None,
         active_watch: None,
         generation: 0,
+        connect_attempt: 0,
+        pending_commands: Vec::new(),
         demo_devices: DeviceState::demo_presets(),
         demo_index: 0,
         internal_tx,
@@ -565,6 +686,9 @@ fn run_worker(
             },
             WorkerMsg::WatchStdout { generation, line } => {
                 state.handle_watch_stdout(generation, &line);
+            }
+            WorkerMsg::WatchHandshakeTimeout { generation } => {
+                state.handle_watch_handshake_timeout(generation);
             }
             WorkerMsg::WatchExited { generation, detail } => {
                 state.handle_watch_exited(generation, detail);

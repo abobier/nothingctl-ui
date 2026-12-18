@@ -216,6 +216,18 @@ impl Language {
             (Self::En, FeedbackMessage::SwitchedDevice(name)) => {
                 format!("Switched to {name}")
             }
+            (Self::Fr, FeedbackMessage::RetryingConnection { attempt, max }) => {
+                format!("Nouvelle tentative de connexion ({attempt}/{max})...")
+            }
+            (Self::En, FeedbackMessage::RetryingConnection { attempt, max }) => {
+                format!("Retrying connection ({attempt}/{max})...")
+            }
+            (Self::Fr, FeedbackMessage::CommandQueued(cmd)) => {
+                format!("En attente de connexion : {cmd}")
+            }
+            (Self::En, FeedbackMessage::CommandQueued(cmd)) => {
+                format!("Queued until connected: {cmd}")
+            }
         }
     }
 }
@@ -540,6 +552,14 @@ mod tests {
         assert_eq!(
             Language::En.feedback_text(&FeedbackMessage::DemoCommand("anc high".into())),
             "demo: anc high"
+        );
+        assert_eq!(
+            Language::Fr.feedback_text(&FeedbackMessage::RetryingConnection { attempt: 2, max: 3 }),
+            "Nouvelle tentative de connexion (2/3)..."
+        );
+        assert_eq!(
+            Language::En.feedback_text(&FeedbackMessage::CommandQueued("anc high".into())),
+            "Queued until connected: anc high"
         );
     }
 }
