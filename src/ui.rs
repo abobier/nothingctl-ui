@@ -5,7 +5,8 @@ use gpui::{
     prelude::*, px, relative,
 };
 
-use crate::backend::{BackendEvent, BackendHandle, BackendRequest};
+use crate::backend::{BackendEvent, BackendHandle, BackendRequest, FeedbackMessage};
+use crate::i18n::{Language, save_language};
 use crate::model::{
     BassState, BatteryCell, ConnectionMode, ConnectionStatus, DeviceState, DeviceSummary, EqState,
     NoiseControlState, SetCommand,
@@ -17,12 +18,13 @@ use crate::theme::{
 
 pub struct NothingApp {
     backend: BackendHandle,
+    lang: Language,
     mode: ConnectionMode,
     status: ConnectionStatus,
     devices: Vec<DeviceSummary>,
     selected_device_id: Option<String>,
     state: Option<DeviceState>,
-    feedback: Option<(bool, String)>,
+    feedback: Option<(bool, FeedbackMessage)>,
 }
 
 impl NothingApp {
@@ -30,6 +32,7 @@ impl NothingApp {
         initial_mode: ConnectionMode,
         initial_device: Option<String>,
         bin_override: Option<PathBuf>,
+        initial_lang: Language,
         cx: &mut Context<Self>,
     ) -> Self {
         let (backend, event_rx) =
@@ -52,6 +55,7 @@ impl NothingApp {
 
         Self {
             backend,
+            lang: initial_lang,
             mode: initial_mode,
             status: match initial_mode {
                 ConnectionMode::Demo => ConnectionStatus::DemoMode,
@@ -87,6 +91,15 @@ impl NothingApp {
                 self.feedback = Some((ok, message));
             }
         }
+    }
+
+    fn set_language(&mut self, lang: Language, cx: &mut Context<Self>) {
+        if self.lang == lang {
+            return;
+        }
+        self.lang = lang;
+        save_language(lang);
+        cx.notify();
     }
 
     fn switch_mode(&mut self, mode: ConnectionMode, cx: &mut Context<Self>) {
@@ -125,6 +138,7 @@ impl NothingApp {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> Div {
+        let s = self.lang.strings();
         let dot_color = match &self.status {
             ConnectionStatus::Connected => CHARGING_GREEN,
             ConnectionStatus::DemoMode => NOTHING_RED,
@@ -143,13 +157,33 @@ impl NothingApp {
             parts.join(" · ")
         } else {
             match &self.status {
-                ConnectionStatus::Connecting => "Connecting to nothingctl...".to_string(),
-                ConnectionStatus::BinaryNotFound => "nothingctl CLI not found".to_string(),
+                ConnectionStatus::Connecting => s.connecting.to_string(),
+                ConnectionStatus::BinaryNotFound => s.binary_not_found_short.to_string(),
                 ConnectionStatus::Disconnected(reason) => reason.clone(),
-                ConnectionStatus::DemoMode => "Demo Mode".to_string(),
-                ConnectionStatus::Connected => "Connected".to_string(),
+                ConnectionStatus::DemoMode => s.demo_mode.to_string(),
+                ConnectionStatus::Connected => s.connected.to_string(),
             }
         };
+
+        let mut lang_switcher = div()
+            .flex()
+            .items_center()
+            .p(px(2.0))
+            .rounded(px(999.0))
+            .bg(color(BG_SURFACE))
+            .border_1()
+            .border_color(color(BORDER_CARD));
+
+        for lang in Language::ALL {
+            lang_switcher = lang_switcher.child(self.segmented_tab(
+                ElementId::Name(SharedString::from(format!("lang-{}", lang.code()))),
+                lang.short_label(),
+                self.lang == lang,
+                cx.listener(move |this, _, _, cx| {
+                    this.set_language(lang, cx);
+                }),
+            ));
+        }
 
         div()
             .flex()
@@ -188,6 +222,7 @@ impl NothingApp {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(lang_switcher)
                     .child(
                         div()
                             .flex()
@@ -197,17 +232,17 @@ impl NothingApp {
                             .bg(color(BG_SURFACE))
                             .border_1()
                             .border_color(color(BORDER_CARD))
-                            .child(self.mode_tab(
+                            .child(self.segmented_tab(
                                 "mode-live",
-                                "LIVE",
+                                s.mode_live,
                                 self.mode == ConnectionMode::Live,
                                 cx.listener(|this, _, _, cx| {
                                     this.switch_mode(ConnectionMode::Live, cx);
                                 }),
                             ))
-                            .child(self.mode_tab(
+                            .child(self.segmented_tab(
                                 "mode-demo",
-                                "DEMO",
+                                s.mode_demo,
                                 self.mode == ConnectionMode::Demo,
                                 cx.listener(|this, _, _, cx| {
                                     this.switch_mode(ConnectionMode::Demo, cx);
@@ -215,7 +250,7 @@ impl NothingApp {
                             )),
                     )
                     .child(
-                        theme::pill_button("btn-refresh", "Refresh", false).on_click(cx.listener(
+                        theme::pill_button("btn-refresh", s.refresh, false).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.refresh(cx);
                             },
@@ -224,9 +259,9 @@ impl NothingApp {
             )
     }
 
-    fn mode_tab(
+    fn segmented_tab(
         &self,
-        id: &'static str,
+        id: impl Into<ElementId>,
         label: &'static str,
         active: bool,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
@@ -282,6 +317,7 @@ impl NothingApp {
     }
 
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let s = self.lang.strings();
         match &self.status {
             ConnectionStatus::BinaryNotFound => Some(
                 div()
@@ -298,13 +334,13 @@ impl NothingApp {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(color(TEXT_PRIMARY))
-                            .child("nothingctl binary not found"),
+                            .child(s.binary_not_found_title),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(color(TEXT_PRIMARY))
-                            .child("Install it with: cargo install --git https://github.com/FormalSnake/nothingctl"),
+                            .child(s.binary_not_found_install_hint),
                     )
                     .child(
                         div()
@@ -313,13 +349,13 @@ impl NothingApp {
                             .gap_2()
                             .pt_1()
                             .child(
-                                theme::accent_pill_button("banner-demo", "Try Demo Mode", true)
+                                theme::accent_pill_button("banner-demo", s.try_demo_mode, true)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.switch_mode(ConnectionMode::Demo, cx);
                                     })),
                             )
                             .child(
-                                theme::pill_button("banner-retry", "Retry", false).on_click(
+                                theme::pill_button("banner-retry", s.retry, false).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.refresh(cx);
                                     }),
@@ -342,13 +378,13 @@ impl NothingApp {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(color(TEXT_PRIMARY))
-                            .child("Device disconnected"),
+                            .child(s.disconnected_title),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(color(TEXT_PRIMARY))
-                            .child(format!("{reason}. Ensure your Nothing/CMF device is paired and connected via Bluetooth.")),
+                            .child(self.lang.disconnected_detail(reason)),
                     )
                     .child(
                         div()
@@ -357,13 +393,13 @@ impl NothingApp {
                             .gap_2()
                             .pt_1()
                             .child(
-                                theme::accent_pill_button("banner-reconnect", "Reconnect", true)
+                                theme::accent_pill_button("banner-reconnect", s.reconnect, true)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.refresh(cx);
                                     })),
                             )
                             .child(
-                                theme::pill_button("banner-switch-demo", "Switch to Demo", false)
+                                theme::pill_button("banner-switch-demo", s.switch_to_demo, false)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.switch_mode(ConnectionMode::Demo, cx);
                                     })),
@@ -375,7 +411,7 @@ impl NothingApp {
                     div()
                         .text_sm()
                         .text_color(color(TEXT_MUTED))
-                        .child("Waiting for Bluetooth RFCOMM snapshot from nothingctl watch..."),
+                        .child(s.waiting_watch_snapshot),
                 ),
             ),
             _ => None,
@@ -386,31 +422,32 @@ impl NothingApp {
         if state.battery.is_empty() {
             return None;
         }
+        let s = self.lang.strings();
 
         let mut card = theme::card().child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(theme::section_label("Battery"))
+                .child(theme::section_label(s.section_battery))
                 .child(
                     div()
                         .text_xs()
                         .text_color(color(TEXT_SUBTLE))
-                        .child(state.kind.label().to_string()),
+                        .child(self.lang.device_kind(&state.kind)),
                 ),
         );
 
         if let Some(single) = state.battery.single {
-            card = card.child(self.battery_tile("BATTERY", Some(single)));
+            card = card.child(self.battery_tile(s.battery_single, Some(single)));
         } else {
             card = card.child(
                 div()
                     .flex()
                     .gap_2p5()
-                    .child(self.battery_tile("LEFT", state.battery.left))
-                    .child(self.battery_tile("RIGHT", state.battery.right))
-                    .child(self.battery_tile("CASE", state.battery.case)),
+                    .child(self.battery_tile(s.battery_left, state.battery.left))
+                    .child(self.battery_tile(s.battery_right, state.battery.right))
+                    .child(self.battery_tile(s.battery_case, state.battery.case)),
             );
         }
 
@@ -418,6 +455,7 @@ impl NothingApp {
     }
 
     fn battery_tile(&self, label: &'static str, cell: Option<BatteryCell>) -> Div {
+        let s = self.lang.strings();
         let pct_text = cell
             .map(|c| format!("{}%", c.level))
             .unwrap_or_else(|| "—".to_string());
@@ -459,7 +497,7 @@ impl NothingApp {
                                 .text_xs()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(color(CHARGING_GREEN))
-                                .child("CHG"),
+                                .child(s.battery_charging_badge),
                         )
                     }),
             )
@@ -488,6 +526,7 @@ impl NothingApp {
     }
 
     fn render_anc_card(&self, nc: &NoiseControlState, cx: &mut Context<Self>) -> Div {
+        let s = self.lang.strings();
         let current = nc.current.as_deref().unwrap_or("");
         let is_anc_active = matches!(current, "low" | "mid" | "high" | "adaptive" | "nc");
         let available = &nc.available;
@@ -513,19 +552,19 @@ impl NothingApp {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(theme::section_label("Noise Control"))
+                .child(theme::section_label(s.section_noise_control))
                 .child(
                     div()
                         .text_xs()
                         .text_color(color(TEXT_MUTED))
-                        .child(current.to_uppercase()),
+                        .child(self.lang.anc_mode_label(current)),
                 ),
         );
 
         let mut top_row = div().flex().gap_2();
         if has_mode("off") {
             top_row = top_row.child(
-                theme::pill_button("anc-off", "OFF", current == "off")
+                theme::pill_button("anc-off", s.anc_off, current == "off")
                     .flex_1()
                     .flex()
                     .justify_center()
@@ -536,18 +575,22 @@ impl NothingApp {
         }
         if has_mode("transparency") {
             top_row = top_row.child(
-                theme::pill_button("anc-trans", "TRANSPARENCY", current == "transparency")
-                    .flex_1()
-                    .flex()
-                    .justify_center()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.send_cmd(SetCommand::Anc("transparency".into()), cx);
-                    })),
+                theme::pill_button(
+                    "anc-trans",
+                    s.anc_transparency,
+                    current == "transparency",
+                )
+                .flex_1()
+                .flex()
+                .justify_center()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.send_cmd(SetCommand::Anc("transparency".into()), cx);
+                })),
             );
         }
         let anc_target = default_anc_target.to_string();
         top_row = top_row.child(
-            theme::accent_pill_button("anc-on", "ANC", is_anc_active)
+            theme::accent_pill_button("anc-on", s.anc_on, is_anc_active)
                 .flex_1()
                 .flex()
                 .justify_center()
@@ -561,7 +604,7 @@ impl NothingApp {
             let mut level_row = div().flex().flex_wrap().gap_2().pt_1();
             for lvl in anc_levels {
                 let lvl_owned = lvl.to_string();
-                let label = lvl.to_uppercase();
+                let label = self.lang.anc_mode_label(lvl);
                 level_row = level_row.child(
                     theme::pill_button(
                         ElementId::Name(SharedString::from(format!("anc-lvl-{lvl}"))),
@@ -580,6 +623,7 @@ impl NothingApp {
     }
 
     fn render_eq_card(&self, eq: &EqState, cx: &mut Context<Self>) -> Div {
+        let s = self.lang.strings();
         let presets: Vec<String> = if eq.available.is_empty() {
             vec![
                 "balanced".into(),
@@ -596,7 +640,7 @@ impl NothingApp {
         let mut preset_row = div().flex().flex_wrap().gap_2();
         for preset in &presets {
             let preset_owned = preset.clone();
-            let label = title_case(preset);
+            let label = self.lang.eq_preset_label(preset);
             preset_row = preset_row.child(
                 theme::pill_button(
                     ElementId::Name(SharedString::from(format!("eq-preset-{preset}"))),
@@ -610,7 +654,7 @@ impl NothingApp {
         }
 
         let custom = eq.custom;
-        let band_names = ["BASS", "MID", "TREBLE"];
+        let band_names = [s.band_bass, s.band_mid, s.band_treble];
 
         let mut bands_col = div().flex().flex_col().gap_2p5().pt_1();
         for (idx, name) in band_names.iter().enumerate() {
@@ -667,7 +711,7 @@ impl NothingApp {
                     .gap_2p5()
                     .child(
                         div()
-                            .w(px(56.0))
+                            .w(px(68.0))
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(color(TEXT_MUTED))
@@ -713,9 +757,9 @@ impl NothingApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(theme::section_label("Equalizer"))
+                    .child(theme::section_label(s.section_equalizer))
                     .child(
-                        theme::pill_button("eq-reset", "RESET", false).on_click(cx.listener(
+                        theme::pill_button("eq-reset", s.eq_reset, false).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.send_cmd(SetCommand::EqCustom([0, 0, 0]), cx);
                             },
@@ -735,7 +779,7 @@ impl NothingApp {
                         div()
                             .text_xs()
                             .text_color(color(TEXT_SUBTLE))
-                            .child("CUSTOM 3-BAND EQ (-6 TO +6 dB)"),
+                            .child(s.eq_custom_subtitle),
                     )
                     .child(bands_col),
             )
@@ -751,12 +795,13 @@ impl NothingApp {
         if bass.is_none() && spatial.is_none() && spatial_available.is_empty() {
             return None;
         }
+        let s = self.lang.strings();
 
-        let mut card = theme::card().child(theme::section_label("Audio Enhancements"));
+        let mut card = theme::card().child(theme::section_label(s.section_audio_enhancements));
 
         if let Some(bass) = bass {
             let mut row = div().flex().flex_wrap().items_center().gap_2().child(
-                theme::pill_button("bass-off", "OFF", !bass.enabled).on_click(cx.listener(
+                theme::pill_button("bass-off", s.off_pill, !bass.enabled).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.send_cmd(SetCommand::BassOff, cx);
                     },
@@ -768,7 +813,7 @@ impl NothingApp {
                 row = row.child(
                     theme::accent_pill_button(
                         ElementId::Name(SharedString::from(format!("bass-lvl-{lvl}"))),
-                        format!("LVL {lvl}"),
+                        self.lang.bass_level_label(lvl),
                         active,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -786,7 +831,7 @@ impl NothingApp {
                         div()
                             .text_xs()
                             .text_color(color(TEXT_MUTED))
-                            .child("Ultra Bass"),
+                            .child(s.ultra_bass),
                     )
                     .child(row),
             );
@@ -811,7 +856,7 @@ impl NothingApp {
                 row = row.child(
                     theme::pill_button(
                         ElementId::Name(SharedString::from(format!("spatial-{mode}"))),
-                        title_case(&mode),
+                        self.lang.spatial_mode_label(&mode),
                         current == mode,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -830,7 +875,7 @@ impl NothingApp {
                         div()
                             .text_xs()
                             .text_color(color(TEXT_MUTED))
-                            .child("Spatial Audio"),
+                            .child(s.spatial_audio),
                     )
                     .child(row),
             );
@@ -844,6 +889,7 @@ impl NothingApp {
         state: &DeviceState,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        let s = self.lang.strings();
         let has_toggles = state.low_latency.is_some()
             || state.in_ear.is_some()
             || state.personal_sound.is_some();
@@ -853,13 +899,13 @@ impl NothingApp {
             return None;
         }
 
-        let mut card = theme::card().child(theme::section_label("Device Controls"));
+        let mut card = theme::card().child(theme::section_label(s.section_device_controls));
 
         if let Some(enabled) = state.low_latency {
             card = card.child(self.toggle_row(
                 "toggle-low-latency",
-                "Low Latency Mode",
-                "Reduce Bluetooth audio delay for gaming and video",
+                s.low_latency_title,
+                s.low_latency_desc,
                 enabled,
                 cx.listener(move |this, _, _, cx| {
                     this.send_cmd(SetCommand::LowLatency(!enabled), cx);
@@ -870,8 +916,8 @@ impl NothingApp {
         if let Some(enabled) = state.in_ear {
             card = card.child(self.toggle_row(
                 "toggle-in-ear",
-                "In-Ear Detection",
-                "Automatically pause playback when earbuds are removed",
+                s.in_ear_title,
+                s.in_ear_desc,
                 enabled,
                 cx.listener(move |this, _, _, cx| {
                     this.send_cmd(SetCommand::InEar(!enabled), cx);
@@ -882,8 +928,8 @@ impl NothingApp {
         if let Some(enabled) = state.personal_sound {
             card = card.child(self.toggle_row(
                 "toggle-personal-sound",
-                "Personalized Sound",
-                "Apply calibrated hearing profile compensation",
+                s.personal_sound_title,
+                s.personal_sound_desc,
                 enabled,
                 cx.listener(move |this, _, _, cx| {
                     this.send_cmd(SetCommand::PersonalSound(!enabled), cx);
@@ -904,7 +950,7 @@ impl NothingApp {
                 row = row.child(
                     theme::pill_button(
                         ElementId::Name(SharedString::from(format!("mic-{mode}"))),
-                        title_case(&mode),
+                        self.lang.mic_mode_label(&mode),
                         current == mode,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -923,7 +969,7 @@ impl NothingApp {
                         div()
                             .text_xs()
                             .text_color(color(TEXT_MUTED))
-                            .child("Microphone Mode"),
+                            .child(s.mic_mode_label),
                     )
                     .child(row),
             );
@@ -940,14 +986,14 @@ impl NothingApp {
                         div()
                             .text_xs()
                             .text_color(color(TEXT_MUTED))
-                            .child("Ear Tip Seal"),
+                            .child(s.ear_tip_seal),
                     )
                     .child(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(color(TEXT_PRIMARY))
-                            .child(title_case(leakage)),
+                            .child(self.lang.leakage_label(leakage)),
                     ),
             );
         }
@@ -992,15 +1038,16 @@ impl NothingApp {
     }
 
     fn render_footer(&self) -> Div {
+        let s = self.lang.strings();
         let (status_label, status_color) = match &self.feedback {
-            Some((true, msg)) => (msg.clone(), TEXT_MUTED),
-            Some((false, msg)) => (msg.clone(), NOTHING_RED),
+            Some((true, msg)) => (self.lang.feedback_text(msg), TEXT_MUTED),
+            Some((false, msg)) => (self.lang.feedback_text(msg), NOTHING_RED),
             None => match &self.status {
-                ConnectionStatus::Connected => ("Live RFCOMM watch stream active".into(), TEXT_MUTED),
-                ConnectionStatus::DemoMode => ("Demo mode — changes stay simulated".into(), TEXT_MUTED),
-                ConnectionStatus::Connecting => ("Connecting...".into(), TEXT_MUTED),
-                ConnectionStatus::BinaryNotFound => ("nothingctl binary missing".into(), NOTHING_RED),
-                ConnectionStatus::Disconnected(_) => ("Disconnected".into(), NOTHING_RED),
+                ConnectionStatus::Connected => (s.footer_connected.into(), TEXT_MUTED),
+                ConnectionStatus::DemoMode => (s.footer_demo.into(), TEXT_MUTED),
+                ConnectionStatus::Connecting => (s.footer_connecting.into(), TEXT_MUTED),
+                ConnectionStatus::BinaryNotFound => (s.footer_binary_missing.into(), NOTHING_RED),
+                ConnectionStatus::Disconnected(_) => (s.footer_disconnected.into(), NOTHING_RED),
             },
         };
 
@@ -1074,22 +1121,4 @@ impl Render for NothingApp {
             .overflow_y_scroll()
             .child(content)
     }
-}
-
-fn title_case(raw: &str) -> String {
-    raw.split(['-', '_'])
-        .filter(|s| !s.is_empty())
-        .map(|word| {
-            let mut chars = word.chars();
-            match chars.next() {
-                Some(first) => {
-                    let mut out = first.to_uppercase().to_string();
-                    out.push_str(chars.as_str());
-                    out
-                }
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }

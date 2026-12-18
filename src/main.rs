@@ -1,4 +1,5 @@
 mod backend;
+mod i18n;
 mod model;
 mod theme;
 mod ui;
@@ -8,44 +9,36 @@ use std::process;
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 
+use crate::i18n::Language;
 use crate::model::ConnectionMode;
 use crate::ui::NothingApp;
 
 struct CliArgs {
+    help: bool,
     demo: bool,
     device: Option<String>,
     bin: Option<PathBuf>,
+    lang: Option<Language>,
 }
 
-fn print_help() {
-    println!(
-        "\
-nothingctl-ui — Native GPUI desktop interface for nothingctl
-
-USAGE:
-    nothingctl-ui [OPTIONS]
-
-OPTIONS:
-    --demo              Start in interactive Demo mode without hardware
-    --device <DEVICE>   Target a specific paired Bluetooth device name or MAC
-    --bin <PATH>        Path to the nothingctl binary
-    -h, --help          Print this help message and exit"
-    );
+fn print_help(lang: Language) {
+    println!("{}", lang.strings().cli_help);
 }
 
 fn parse_args() -> Result<CliArgs, String> {
     let mut args = std::env::args().skip(1);
     let mut parsed = CliArgs {
+        help: false,
         demo: false,
         device: None,
         bin: None,
+        lang: None,
     };
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
-                print_help();
-                process::exit(0);
+                parsed.help = true;
             }
             "--demo" => {
                 parsed.demo = true;
@@ -62,6 +55,14 @@ fn parse_args() -> Result<CliArgs, String> {
                     .ok_or_else(|| "--bin requires a path".to_string())?;
                 parsed.bin = Some(PathBuf::from(val));
             }
+            "--lang" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--lang requires a value (fr or en)".to_string())?;
+                let lang = Language::from_code(&val)
+                    .ok_or_else(|| format!("Unsupported language: {val} (expected fr or en)"))?;
+                parsed.lang = Some(lang);
+            }
             other => {
                 return Err(format!("Unknown argument: {other}"));
             }
@@ -76,10 +77,17 @@ fn main() {
         Ok(c) => c,
         Err(err) => {
             eprintln!("error: {err}\n");
-            print_help();
+            print_help(Language::resolve_initial(None));
             process::exit(2);
         }
     };
+
+    let initial_lang = Language::resolve_initial(cli.lang);
+
+    if cli.help {
+        print_help(initial_lang);
+        return;
+    }
 
     let initial_mode = if cli.demo {
         ConnectionMode::Demo
@@ -88,7 +96,7 @@ fn main() {
     };
 
     gpui_platform::application().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(540.0), px(820.0)), cx);
+        let bounds = Bounds::centered(None, size(px(580.0), px(820.0)), cx);
         let window_task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -101,7 +109,9 @@ fn main() {
             move |_, cx| {
                 let initial_device = cli.device.clone();
                 let bin_override = cli.bin.clone();
-                cx.new(move |cx| NothingApp::new(initial_mode, initial_device, bin_override, cx))
+                cx.new(move |cx| {
+                    NothingApp::new(initial_mode, initial_device, bin_override, initial_lang, cx)
+                })
             },
         );
         cx.spawn(async move |_| {

@@ -17,16 +17,6 @@ impl DeviceKind {
             other => Self::Unknown(other.to_string()),
         }
     }
-
-    pub fn label(&self) -> &str {
-        match self {
-            Self::Earbuds => "Earbuds",
-            Self::Headphone => "Headphone",
-            Self::Neckband => "Neckband",
-            Self::Unknown(s) if !s.is_empty() => s.as_str(),
-            Self::Unknown(_) => "Audio Device",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

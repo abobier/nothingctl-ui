@@ -10,6 +10,7 @@ A native desktop interface for [`FormalSnake/nothingctl`](https://github.com/For
 - **Noise Control (ANC)**: Switch between Off, Transparency, and ANC intensity levels (`Low`, `Mid`, `High`, `Adaptive`).
 - **Equalizer & 3-Band Custom EQ**: Switch between device presets (`Balanced`, `Voice`, `Treble`, `Bass`, `Custom`, etc.) and adjust custom `Bass`, `Mid`, and `Treble` sliders from `-6` to `+6` dB.
 - **Audio & Device Controls**: Ultra Bass (`Off` / `1..5`), Spatial Audio (`Off`, `Fixed`, `Concert`, `Theatre`), Low Latency Mode, In-Ear Detection, Personalized Sound, and Microphone Mode.
+- **Multilingual UI (FR / EN)**: Auto-detects the system locale, lets you switch live via the `FR | EN` toggle in the header (persisted to `$XDG_CONFIG_HOME/nothingctl-ui/lang`), or override via `--lang <fr|en>`.
 
 ## Prerequisites
 
@@ -45,8 +46,8 @@ cargo run --release
 # Start directly in Demo mode without hardware
 cargo run -- --demo
 
-# Target a specific paired device or custom nothingctl binary path
-cargo run -- --device "Nothing Ear (2)" --bin /path/to/nothingctl
+# Target a specific paired device, language, or custom nothingctl binary path
+cargo run -- --device "Nothing Ear (2)" --lang fr --bin /path/to/nothingctl
 
 # Print CLI options
 cargo run -- --help
@@ -54,7 +55,8 @@ cargo run -- --help
 
 ## Architecture
 
-- `src/main.rs` — CLI argument parsing (`--demo`, `--device`, `--bin`, `--help`) and GPUI window initialization.
+- `src/main.rs` — CLI argument parsing (`--demo`, `--device`, `--bin`, `--lang`, `--help`) and GPUI window initialization.
+- `src/i18n.rs` — French and English localization, system locale detection, and saved preference persistence.
 - `src/model.rs` — Domain structs, `SetCommand` serialization, resilient JSON/`list` parsers, and Demo device presets.
 - `src/backend.rs` — Background worker thread managing `nothingctl list`, `nothingctl watch`, `nothingctl set`, `status --json`, and Demo mode simulation.
 - `src/theme.rs` — Nothing-inspired dark palette and reusable GPUI styling helpers.

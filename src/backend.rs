@@ -12,12 +12,26 @@ use crate::model::{
     parse_list_output, parse_status_json, parse_watch_line,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedbackMessage {
+    DemoActive,
+    BinaryNotFound,
+    WatchAck(String),
+    WatchError(String),
+    DemoCommand(String),
+    SetCommandOk(String),
+    SetCommandFailed(String),
+    BinaryUnavailable,
+    InvokeFailed(String),
+    SwitchedDevice(String),
+}
+
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
     DevicesListed(Vec<DeviceSummary>),
     StateUpdated(DeviceState),
     StatusChanged(ConnectionStatus),
-    CommandFeedback { ok: bool, message: String },
+    CommandFeedback { ok: bool, message: FeedbackMessage },
 }
 
 #[derive(Debug, Clone)]
@@ -165,7 +179,7 @@ impl WorkerState {
         ));
         self.emit(BackendEvent::CommandFeedback {
             ok: true,
-            message: "Demo mode active — simulated hardware".to_string(),
+            message: FeedbackMessage::DemoActive,
         });
     }
 
@@ -181,7 +195,7 @@ impl WorkerState {
             self.emit(BackendEvent::StatusChanged(ConnectionStatus::BinaryNotFound));
             self.emit(BackendEvent::CommandFeedback {
                 ok: false,
-                message: "nothingctl binary not found in PATH or ~/.cargo/bin".to_string(),
+                message: FeedbackMessage::BinaryNotFound,
             });
             return;
         };
@@ -293,15 +307,14 @@ impl WorkerState {
             WatchMessage::Ack { cmd } => {
                 self.emit(BackendEvent::CommandFeedback {
                     ok: true,
-                    message: if cmd.is_empty() {
-                        "ack".to_string()
-                    } else {
-                        format!("ack: {cmd}")
-                    },
+                    message: FeedbackMessage::WatchAck(cmd),
                 });
             }
             WatchMessage::Error { message } => {
-                self.emit(BackendEvent::CommandFeedback { ok: false, message });
+                self.emit(BackendEvent::CommandFeedback {
+                    ok: false,
+                    message: FeedbackMessage::WatchError(message),
+                });
             }
             WatchMessage::Disconnected => {
                 self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
@@ -338,7 +351,7 @@ impl WorkerState {
                 ));
                 self.emit(BackendEvent::CommandFeedback {
                     ok: true,
-                    message: format!("demo: {}", cmd.to_watch_line()),
+                    message: FeedbackMessage::DemoCommand(cmd.to_watch_line()),
                 });
             }
             ConnectionMode::Live => {
@@ -355,7 +368,7 @@ impl WorkerState {
                 let Some(bin_path) = self.resolved_bin.clone() else {
                     self.emit(BackendEvent::CommandFeedback {
                         ok: false,
-                        message: "nothingctl binary not available".to_string(),
+                        message: FeedbackMessage::BinaryUnavailable,
                     });
                     return;
                 };
@@ -370,7 +383,7 @@ impl WorkerState {
                     Ok(out) if out.status.success() => {
                         self.emit(BackendEvent::CommandFeedback {
                             ok: true,
-                            message: format!("set: {watch_line}"),
+                            message: FeedbackMessage::SetCommandOk(watch_line),
                         });
                         if let Ok(state) =
                             run_status_json(&bin_path, self.selected_device.as_deref())
@@ -383,17 +396,17 @@ impl WorkerState {
                         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                         self.emit(BackendEvent::CommandFeedback {
                             ok: false,
-                            message: if err.is_empty() {
-                                format!("Command failed: {watch_line}")
+                            message: FeedbackMessage::SetCommandFailed(if err.is_empty() {
+                                watch_line
                             } else {
                                 err
-                            },
+                            }),
                         });
                     }
                     Err(err) => {
                         self.emit(BackendEvent::CommandFeedback {
                             ok: false,
-                            message: format!("Failed to invoke nothingctl: {err}"),
+                            message: FeedbackMessage::InvokeFailed(err.to_string()),
                         });
                     }
                 }
@@ -417,7 +430,9 @@ impl WorkerState {
                     ));
                     self.emit(BackendEvent::CommandFeedback {
                         ok: true,
-                        message: format!("Switched to {}", self.demo_devices[idx].device),
+                        message: FeedbackMessage::SwitchedDevice(
+                            self.demo_devices[idx].device.clone(),
+                        ),
                     });
                 }
             }
