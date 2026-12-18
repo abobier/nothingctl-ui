@@ -454,33 +454,31 @@ impl SetCommand {
         }
     }
 
-    pub fn to_cli_args(&self) -> Vec<String> {
+    pub fn to_set_args(&self) -> Vec<String> {
         match self {
-            Self::Anc(v) => vec!["set".into(), "anc".into(), v.clone()],
-            Self::EqPreset(v) => vec!["set".into(), "eq".into(), v.clone()],
+            Self::Anc(v) => vec!["anc".into(), v.clone()],
+            Self::EqPreset(v) => vec!["eq".into(), v.clone()],
             Self::EqCustom([b, m, t]) => vec![
-                "set".into(),
                 "eq-custom".into(),
                 (*b).clamp(-6, 6).to_string(),
                 (*m).clamp(-6, 6).to_string(),
                 (*t).clamp(-6, 6).to_string(),
             ],
-            Self::BassOff => vec!["set".into(), "bass".into(), "off".into()],
-            Self::BassLevel(lvl) => vec!["set".into(), "bass".into(), lvl.to_string()],
-            Self::LowLatency(on) => vec![
-                "set".into(),
-                "low-latency".into(),
-                on_off(*on).to_string(),
-            ],
-            Self::InEar(on) => vec!["set".into(), "in-ear".into(), on_off(*on).to_string()],
-            Self::PersonalSound(on) => vec![
-                "set".into(),
-                "personal-sound".into(),
-                on_off(*on).to_string(),
-            ],
-            Self::Spatial(v) => vec!["set".into(), "spatial".into(), v.clone()],
-            Self::MicMode(v) => vec!["set".into(), "mic-mode".into(), v.clone()],
+            Self::BassOff => vec!["bass".into(), "off".into()],
+            Self::BassLevel(lvl) => vec!["bass".into(), lvl.to_string()],
+            Self::LowLatency(on) => vec!["low-latency".into(), on_off(*on).to_string()],
+            Self::InEar(on) => vec!["in-ear".into(), on_off(*on).to_string()],
+            Self::PersonalSound(on) => vec!["personal-sound".into(), on_off(*on).to_string()],
+            Self::Spatial(v) => vec!["spatial".into(), v.clone()],
+            Self::MicMode(v) => vec!["mic-mode".into(), v.clone()],
         }
+    }
+
+    #[cfg(test)]
+    pub fn to_cli_args(&self) -> Vec<String> {
+        let mut args = vec!["set".to_string()];
+        args.extend(self.to_set_args());
+        args
     }
 }
 
@@ -550,15 +548,26 @@ pub fn parse_watch_line(line: &str) -> WatchMessage {
 }
 
 pub fn parse_status_json(val: &Value) -> DeviceState {
+    let model_obj = val.get("model").and_then(Value::as_object);
     let device = val
         .get("device")
         .or_else(|| val.get("name"))
+        .or_else(|| model_obj.and_then(|m| m.get("name")))
         .and_then(Value::as_str)
         .unwrap_or("Nothing Audio")
         .to_string();
 
-    let model_id = opt_str(val, &["model_id", "model", "sku"]);
-    let kind_str = opt_str(val, &["kind", "form_factor", "type"]);
+    let model_id = model_obj
+        .and_then(|m| {
+            m.get("base")
+                .or_else(|| m.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| opt_str(val, &["model_id", "model", "sku"]));
+    let kind_str = model_obj
+        .and_then(|m| m.get("kind").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| opt_str(val, &["kind", "form_factor"]));
     let kind = kind_str
         .as_deref()
         .map(DeviceKind::from_str_lossy)
@@ -681,19 +690,20 @@ pub fn parse_list_output(raw: &str) -> Vec<DeviceSummary> {
         }
 
         // Support formats like:
+        // "2C:BE:EE:A2:62:04  connected     CMF Headphone Pro"
         // "Nothing Ear (2) [2C:BE:EB:12:4A:90]"
         // "Nothing Ear (2) (2C:BE:EB:12:4A:90)"
         // "2C:BE:EB:12:4A:90  Nothing Ear (2)"
         // "* Nothing Ear (2) - 2C:BE:EB:12:4A:90"
         let cleaned = line.trim_start_matches(['*', '-', '•', ' ']);
-        let (name, address) = extract_name_and_mac(cleaned);
+        let (name, address, connected) = extract_name_and_mac(cleaned);
         if !name.is_empty() {
             let id = address.clone().unwrap_or_else(|| name.clone());
             out.push(DeviceSummary {
                 id,
                 name,
                 address,
-                connected: true,
+                connected,
             });
         }
     }
@@ -701,7 +711,7 @@ pub fn parse_list_output(raw: &str) -> Vec<DeviceSummary> {
     out
 }
 
-fn extract_name_and_mac(line: &str) -> (String, Option<String>) {
+fn extract_name_and_mac(line: &str) -> (String, Option<String>, bool) {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     let mut mac_idx = None;
     let mut mac_val = None;
@@ -716,20 +726,32 @@ fn extract_name_and_mac(line: &str) -> (String, Option<String>) {
     }
 
     if let Some(idx) = mac_idx {
-        let rest: Vec<&str> = tokens
-            .iter()
-            .enumerate()
-            .filter(|(i, t)| *i != idx && **t != "-" && **t != "|")
-            .map(|(_, t)| *t)
-            .collect();
+        let mut status_connected: Option<bool> = None;
+        let mut rest = Vec::new();
+        for (i, tok) in tokens.iter().enumerate() {
+            if i == idx || *tok == "-" || *tok == "|" {
+                continue;
+            }
+            let lower = tok.to_ascii_lowercase();
+            match lower.as_str() {
+                "connected" if status_connected.is_none() => {
+                    status_connected = Some(true);
+                }
+                "disconnected" | "paired" if status_connected.is_none() => {
+                    status_connected = Some(false);
+                }
+                _ => rest.push(*tok),
+            }
+        }
         let name = rest.join(" ").trim().to_string();
+        let connected = status_connected.unwrap_or(true);
         if name.is_empty() {
-            (mac_val.clone().unwrap_or_default(), mac_val)
+            (mac_val.clone().unwrap_or_default(), mac_val, connected)
         } else {
-            (name, mac_val)
+            (name, mac_val, connected)
         }
     } else {
-        (line.trim().to_string(), None)
+        (line.trim().to_string(), None, true)
     }
 }
 
@@ -782,6 +804,24 @@ fn parse_battery(val: Option<&Value>) -> BatteryState {
     };
     if val.is_null() {
         return BatteryState::default();
+    }
+
+    if let Some(arr) = val.as_array() {
+        let mut bat = BatteryState::default();
+        for item in arr {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let cell = parse_battery_cell(Some(item));
+            match id.trim().to_ascii_lowercase().as_str() {
+                "left" => bat.left = cell,
+                "right" => bat.right = cell,
+                "case" => bat.case = cell,
+                "single" | "main" => bat.single = cell,
+                _ => {}
+            }
+        }
+        return bat;
     }
 
     BatteryState {
@@ -1176,5 +1216,50 @@ Nothing Ear (2) (2C:BE:EB:12:4A:90)
         assert_eq!(json_list.len(), 1);
         assert_eq!(json_list[0].name, "Nothing Ear (a)");
         assert!(!json_list[0].connected);
+    }
+
+    #[test]
+    fn parse_real_cmf_headphone_pro_list_and_status() {
+        let list_raw = "\
+2C:BE:EE:A2:62:04  connected     CMF Headphone Pro
+11:22:33:44:55:66  disconnected  Nothing Ear (2)
+";
+        let devices = parse_list_output(list_raw);
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].name, "CMF Headphone Pro");
+        assert_eq!(devices[0].address.as_deref(), Some("2C:BE:EE:A2:62:04"));
+        assert_eq!(devices[0].id, "2C:BE:EE:A2:62:04");
+        assert!(devices[0].connected);
+        assert_eq!(devices[1].name, "Nothing Ear (2)");
+        assert!(!devices[1].connected);
+
+        let status_json: Value = serde_json::from_str(
+            r#"{"type":"state","address":"2C:BE:EE:A2:62:04","name":"CMF Headphone Pro","model":{"base":"B175","id":"73C9EB","name":"CMF Headphone Pro","kind":"headphone"},"firmware":"1.0.1.49","battery":[{"id":"single","level":100,"charging":false}],"anc":{"mode":"high","available":["off","transparency","high","mid","low","adaptive"]},"eq":{"preset":"pop","available":["rock","electronic","pop","vocals","classical","custom"],"custom":null},"spatial":{"mode":"off","available":["off","concert","theatre"]},"bass":null,"callTransparency":null,"flatEq":null,"inEar":null,"leakage":null,"longBatteryMode":null,"lowLatency":false,"micMode":null,"personalSound":false,"personalizedAnc":null,"superMic":null,"walkieTalkie":null}"#,
+        )
+        .unwrap();
+
+        let state = parse_status_json(&status_json);
+        assert_eq!(state.device, "CMF Headphone Pro");
+        assert_eq!(state.model_id.as_deref(), Some("B175"));
+        assert_eq!(state.kind, DeviceKind::Headphone);
+        assert_eq!(state.firmware.as_deref(), Some("1.0.1.49"));
+        assert_eq!(
+            state.battery.single,
+            Some(BatteryCell {
+                level: 100,
+                charging: false
+            })
+        );
+        assert_eq!(
+            state.noise_control.as_ref().unwrap().current.as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            state.eq.as_ref().unwrap().preset.as_deref(),
+            Some("pop")
+        );
+        assert_eq!(state.spatial.as_deref(), Some("off"));
+        assert_eq!(state.low_latency, Some(false));
+        assert_eq!(state.personal_sound, Some(false));
     }
 }

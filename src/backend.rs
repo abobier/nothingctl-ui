@@ -202,16 +202,74 @@ impl WorkerState {
 
         self.emit(BackendEvent::StatusChanged(ConnectionStatus::Connecting));
 
-        let devices = run_list(&bin_path);
+        let devices = match run_list(&bin_path) {
+            Ok(list) => list,
+            Err(err) => {
+                self.emit(BackendEvent::DevicesListed(Vec::new()));
+                self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
+                    if err.is_empty() {
+                        "nothingctl list failed".to_string()
+                    } else {
+                        err
+                    },
+                )));
+                return;
+            }
+        };
         self.emit(BackendEvent::DevicesListed(devices.clone()));
 
-        if self.selected_device.is_none() && devices.len() == 1 {
-            self.selected_device = Some(devices[0].id.clone());
+        if devices.is_empty() {
+            self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
+                "No paired Nothing/CMF device found via nothingctl list".to_string(),
+            )));
+            return;
         }
 
-        // Prime initial snapshot via `status --json` in case `watch` takes a moment.
-        if let Ok(state) = run_status_json(&bin_path, self.selected_device.as_deref()) {
-            self.emit(BackendEvent::StateUpdated(state));
+        let target = if let Some(sel) = &self.selected_device {
+            devices.iter().find(|d| {
+                d.id == *sel
+                    || d.address.as_deref() == Some(sel.as_str())
+                    || d.name.eq_ignore_ascii_case(sel)
+            })
+        } else {
+            devices
+                .iter()
+                .find(|d| d.connected)
+                .or_else(|| devices.first())
+        };
+
+        let Some(target) = target else {
+            let requested = self.selected_device.as_deref().unwrap_or("device");
+            self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
+                format!("Device not found in nothingctl list: {requested}"),
+            )));
+            return;
+        };
+
+        self.selected_device = Some(target.id.clone());
+
+        if !target.connected {
+            self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
+                format!("{} is not connected", target.name),
+            )));
+            return;
+        }
+
+        match run_status_json(&bin_path, self.selected_device.as_deref()) {
+            Ok(state) => {
+                self.emit(BackendEvent::StateUpdated(state));
+                self.emit(BackendEvent::StatusChanged(ConnectionStatus::Connected));
+            }
+            Err(err) => {
+                self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
+                    if err.is_empty() {
+                        "Failed to read device status".to_string()
+                    } else {
+                        err
+                    },
+                )));
+                return;
+            }
         }
 
         self.start_watch(&bin_path);
@@ -223,11 +281,11 @@ impl WorkerState {
         let generation = self.generation;
 
         let mut cmd = Command::new(bin_path);
+        cmd.arg("watch");
         if let Some(dev) = &self.selected_device {
-            cmd.arg("--device").arg(dev);
+            cmd.args(["--device", dev]);
         }
-        cmd.arg("watch")
-            .stdin(Stdio::piped())
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
@@ -337,6 +395,25 @@ impl WorkerState {
         if let Some(mut w) = self.active_watch.take() {
             let _ = w.child.wait();
         }
+
+        if let Some(bin_path) = &self.resolved_bin
+            && let Ok(devices) = run_list(bin_path)
+        {
+            self.emit(BackendEvent::DevicesListed(devices.clone()));
+            let is_still_connected = self.selected_device.as_ref().is_some_and(|sel| {
+                devices
+                    .iter()
+                    .any(|d| d.connected && (d.id == *sel || d.name == *sel))
+            });
+            if is_still_connected
+                && let Ok(state) = run_status_json(bin_path, self.selected_device.as_deref())
+            {
+                self.emit(BackendEvent::StateUpdated(state));
+                self.emit(BackendEvent::StatusChanged(ConnectionStatus::Connected));
+                return;
+            }
+        }
+
         self.emit(BackendEvent::StatusChanged(ConnectionStatus::Disconnected(
             detail,
         )));
@@ -374,10 +451,11 @@ impl WorkerState {
                 };
 
                 let mut proc_cmd = Command::new(&bin_path);
+                proc_cmd.arg("set");
                 if let Some(dev) = &self.selected_device {
-                    proc_cmd.arg("--device").arg(dev);
+                    proc_cmd.args(["--device", dev]);
                 }
-                proc_cmd.args(cmd.to_cli_args());
+                proc_cmd.args(cmd.to_set_args());
 
                 match proc_cmd.output() {
                     Ok(out) if out.status.success() => {
@@ -497,26 +575,25 @@ fn run_worker(
     stop_watch(&mut state.active_watch);
 }
 
-fn run_list(bin_path: &Path) -> Vec<DeviceSummary> {
-    let Ok(out) = Command::new(bin_path).arg("list").output() else {
-        return Vec::new();
-    };
+fn run_list(bin_path: &Path) -> Result<Vec<DeviceSummary>, String> {
+    let out = Command::new(bin_path)
+        .arg("list")
+        .output()
+        .map_err(|e| e.to_string())?;
     if !out.status.success() {
-        return Vec::new();
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    parse_list_output(&text)
+    Ok(parse_list_output(&text))
 }
 
 fn run_status_json(bin_path: &Path, device: Option<&str>) -> Result<DeviceState, String> {
     let mut cmd = Command::new(bin_path);
+    cmd.args(["status", "--json"]);
     if let Some(dev) = device {
-        cmd.arg("--device").arg(dev);
+        cmd.args(["--device", dev]);
     }
-    let out = cmd
-        .args(["status", "--json"])
-        .output()
-        .map_err(|e| e.to_string())?;
+    let out = cmd.output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
